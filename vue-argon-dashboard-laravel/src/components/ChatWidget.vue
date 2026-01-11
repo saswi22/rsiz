@@ -14,7 +14,7 @@
     <!-- Chat Box -->
     <div v-if="showChat" class="chat-box">
       <!-- Header -->
-      <div class="chat-header" :class="{ 'header-queued': queueStatus.status === 'queued' }">
+      <div class="chat-header" :class="{ 'header-queued': queueStatus.status === 'queued', 'header-closed': chatClosed }">
         <div>
           <h6 class="mb-0">
             💬 Live Chat
@@ -24,10 +24,14 @@
             <span v-if="queueStatus.status === 'active'" class="badge bg-success text-white ms-2 small">
               Online
             </span>
+            <span v-if="chatClosed" class="badge bg-danger text-white ms-2 small">
+              Ditutup
+            </span>
           </h6>
           <small class="text-white-50">
             <span v-if="queueStatus.status === 'active'">Admin siap membalas Anda</span>
             <span v-if="queueStatus.status === 'queued'">Menunggu giliran... ({{ queueStatus.active_chats || 3 }} chat sedang berlangsung)</span>
+            <span v-if="chatClosed">Chat telah ditutup oleh admin</span>
           </small>
         </div>
         <button @click="toggleChat" class="btn-close-chat">
@@ -82,9 +86,11 @@
           v-for="message in messages" 
           :key="message.id" 
           class="message"
-          :class="message.sender_type === 'user' ? 'message-user' : 'message-admin'"
+          :class="message.sender_type === 'user' ? 'message-user' : (message.sender_type === 'ai' ? 'message-ai' : 'message-admin')"
         >
           <div class="message-bubble">
+            <div v-if="message.sender_type === 'ai'" class="message-label">AI</div>
+            <div v-if="message.sender_type === 'admin'" class="message-label">Admin</div>
             <div class="message-text">{{ message.message }}</div>
             <div class="message-time">{{ formatTime(message.created_at) }}</div>
           </div>
@@ -97,12 +103,24 @@
           v-model="newMessage" 
           type="text" 
           class="form-control form-control-sm" 
-          :placeholder="queueStatus.status === 'queued' ? 'Anda di antrian...' : 'Ketik pesan...'"
+          :placeholder="chatClosed ? 'Chat telah ditutup oleh admin' : (queueStatus.status === 'queued' ? 'Anda di antrian...' : 'Ketik pesan...')"
           @keyup.enter="sendMessage"
-          :disabled="sending || queueStatus.status === 'queued'"
+          :disabled="sending || queueStatus.status === 'queued' || chatClosed"
         >
-        <button @click="sendMessage" class="btn btn-primary btn-sm" :disabled="sending || !newMessage.trim() || queueStatus.status === 'queued'">
+        <button @click="sendMessage" class="btn btn-primary btn-sm" :disabled="sending || !newMessage.trim() || queueStatus.status === 'queued' || chatClosed">
           <i class="fas fa-paper-plane"></i>
+        </button>
+      </div>
+
+      <!-- Chat Closed Banner -->
+      <div v-if="chatClosed" class="chat-closed-banner">
+        <div class="alert alert-warning mb-2">
+          <i class="fas fa-lock me-2"></i>
+          <strong>Chat Ditutup</strong><br>
+          <small>{{ errorMessage }}</small>
+        </div>
+        <button @click="startNewChat" class="btn btn-primary btn-sm w-100">
+          <i class="fas fa-plus me-2"></i>Mulai Chat Baru
         </button>
       </div>
 
@@ -144,7 +162,9 @@ export default {
         queue_position: null
       },
       lastMessageCount: 0,
-      notificationSound: null
+      notificationSound: null,
+      chatClosed: false,
+      errorMessage: ''
     }
   },
   methods: {
@@ -189,7 +209,13 @@ export default {
         await this.loadMessages();
       } catch (error) {
         console.error('Error creating room:', error);
-        alert('Gagal memulai chat. Silakan coba lagi.');
+        
+        // Handle rate limit error
+        if (error.response && error.response.status === 429) {
+          alert(error.response.data.message || 'Terlalu banyak percobaan. Mohon tunggu beberapa saat.');
+        } else {
+          alert('Gagal memulai chat. Silakan coba lagi.');
+        }
       } finally {
         this.loading = false;
       }
@@ -204,11 +230,11 @@ export default {
         
         // Check for new admin messages dan play sound
         if (newMessages.length > this.lastMessageCount && !this.showChat) {
-          const hasNewAdminMessage = newMessages.some(msg => 
-            msg.sender_type === 'admin' && 
+          const hasNewStaffMessage = newMessages.some(msg => 
+            (msg.sender_type === 'admin' || msg.sender_type === 'ai') && 
             !this.messages.find(m => m.id === msg.id)
           );
-          if (hasNewAdminMessage) {
+          if (hasNewStaffMessage) {
             this.hasUnreadMessages = true;
             this.playNotificationSound();
           }
@@ -238,6 +264,12 @@ export default {
         this.queueStatus.status = response.data.data.status;
         this.queueStatus.queue_position = response.data.data.queue_position;
         this.queueStatus.active_chats = response.data.data.active_chats || 3;
+        
+        // Cek jika chat ditutup admin
+        if (response.data.data.status === 'closed') {
+          this.chatClosed = true;
+          this.errorMessage = 'Chat telah ditutup oleh admin. Anda tidak dapat mengirim pesan lagi.';
+        }
       } catch (error) {
         // Silent fail - room might not exist yet
         if (error.response && error.response.status === 404) {
@@ -262,10 +294,50 @@ export default {
         await this.loadMessages();
       } catch (error) {
         console.error('Error sending message:', error);
-        alert('Gagal mengirim pesan. Silakan coba lagi.');
+        
+        // Handle khusus untuk chat yang ditutup admin
+        if (error.response && error.response.status === 403) {
+          this.chatClosed = true;
+          this.errorMessage = error.response.data.message || 'Chat telah ditutup oleh admin.';
+          alert(this.errorMessage);
+        } else {
+          const status = error.response?.status;
+          const msg = error.response?.data?.message;
+          alert(msg ? msg : (status ? `Gagal mengirim pesan (HTTP ${status}). Silakan coba lagi.` : 'Gagal mengirim pesan. Silakan coba lagi.'));
+        }
       } finally {
         this.sending = false;
       }
+    },
+    
+    startNewChat() {
+      // Reset semua state
+      this.chatRoomId = null;
+      this.messages = [];
+      this.newMessage = '';
+      this.chatClosed = false;
+      this.errorMessage = '';
+      this.queueStatus = {
+        status: 'active',
+        queue_position: null
+      };
+      
+      // Hapus dari localStorage
+      localStorage.removeItem('chatRoomId');
+      localStorage.removeItem('visitorInfo');
+      
+      // Stop polling
+      if (this.pollInterval) {
+        clearInterval(this.pollInterval);
+        this.pollInterval = null;
+      }
+      
+      // Reset visitor info tapi keep nama/email untuk kemudahan
+      this.visitorInfo = {
+        name: this.visitorInfo.name || '',
+        email: this.visitorInfo.email || '',
+        phone: ''
+      };
     },
     
     scrollToBottom() {
@@ -497,6 +569,10 @@ export default {
   justify-content: flex-start;
 }
 
+.message-ai {
+  justify-content: flex-start;
+}
+
 .message-bubble {
   max-width: 70%;
   padding: 10px 14px;
@@ -515,6 +591,21 @@ export default {
   color: #333;
   border-bottom-left-radius: 4px;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+}
+
+.message-ai .message-bubble {
+  background: #f1f5ff;
+  color: #1f2a44;
+  border-bottom-left-radius: 4px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.message-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  opacity: 0.8;
+  margin-bottom: 4px;
 }
 
 .message-text {
@@ -576,6 +667,21 @@ export default {
   50% {
     background: linear-gradient(135deg, #ffe8a1 0%, #ffd966 100%);
   }
+}
+
+.header-closed {
+  background: linear-gradient(135deg, #dc3545 0%, #c82333 100%) !important;
+}
+
+.chat-closed-banner {
+  padding: 12px;
+  background: #f8f9fa;
+  border-top: 1px solid #e9ecef;
+}
+
+.chat-closed-banner .alert {
+  margin-bottom: 8px;
+  font-size: 13px;
 }
 
 /* Mobile responsive */

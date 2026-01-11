@@ -99,9 +99,10 @@
               v-for="message in messages" 
               :key="message.id"
               class="message-item"
-              :class="message.sender_type === 'admin' ? 'message-admin' : 'message-user'"
+              :class="message.sender_type === 'admin' ? 'message-admin' : (message.sender_type === 'ai' ? 'message-ai' : 'message-user')"
             >
               <div class="message-bubble">
+                <div v-if="message.sender_type === 'ai'" class="message-label">AI</div>
                 <div class="message-text">{{ message.message }}</div>
                 <div class="message-time">{{ formatTime(message.created_at) }}</div>
               </div>
@@ -481,6 +482,10 @@ export default {
   justify-content: flex-end;
 }
 
+.message-ai {
+  justify-content: flex-start;
+}
+
 .message-bubble {
   max-width: 70%;
   padding: 12px 16px;
@@ -499,6 +504,21 @@ export default {
   background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
   color: white;
   border-bottom-right-radius: 4px;
+}
+
+.message-ai .message-bubble {
+  background: #f1f5ff;
+  color: #1f2a44;
+  border-bottom-left-radius: 4px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.message-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  opacity: 0.8;
+  margin-bottom: 4px;
 }
 
 .message-text {

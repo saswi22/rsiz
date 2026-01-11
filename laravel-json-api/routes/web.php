@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Route;
 |
 */
 
-Route::get('/', function () {
-    return view('welcome');
-});
+// Route root di-nonaktifkan agar SPA (public/index.html) tampil.
+//Route::get('/', function () {
+//    return view('welcome');
+//});

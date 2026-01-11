@@ -5,7 +5,10 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\ChatRoom;
 use App\Models\ChatMessage;
+use App\Services\GeminiChatService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 
 class ChatController extends Controller
 {
@@ -19,6 +22,18 @@ class ChatController extends Controller
             'visitor_email' => 'nullable|email',
             'visitor_phone' => 'nullable|string'
         ]);
+
+        // Cek rate limiting - user tidak boleh membuat lebih dari 3 chat dalam 10 menit
+        $recentChats = ChatRoom::where('visitor_email', $request->visitor_email)
+            ->where('created_at', '>', now()->subMinutes(10))
+            ->count();
+            
+        if ($recentChats >= 3) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Anda telah membuat terlalu banyak permintaan chat. Mohon tunggu beberapa saat sebelum mencoba lagi.'
+            ], 429);
+        }
 
         // Hitung jumlah chat yang sedang aktif
         $activeCount = ChatRoom::where('status', 'active')->count();
@@ -56,8 +71,17 @@ class ChatController extends Controller
         $request->validate([
             'room_id' => 'required|exists:chat_rooms,id',
             'message' => 'required|string',
-            'sender_type' => 'required|in:user,admin'
+            'sender_type' => 'required|in:user,admin,ai'
         ]);
+
+        // Cek status room - user tidak bisa kirim pesan jika chat sudah ditutup
+        $room = ChatRoom::findOrFail($request->room_id);
+        if ($room->status === 'closed' && $request->sender_type === 'user') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Chat telah ditutup oleh admin. Anda tidak dapat mengirim pesan lagi.'
+            ], 403);
+        }
 
         $message = ChatMessage::create([
             'chat_room_id' => $request->room_id,
@@ -71,7 +95,61 @@ class ChatController extends Controller
             'is_read' => $request->sender_type === 'user' ? false : true
         ]);
 
+        if ($request->sender_type === 'user') {
+            try {
+                $room = ChatRoom::find($request->room_id);
+
+                if ($room && $room->status === 'active') {
+                    $roomLock = Cache::lock('gemini_room_' . $room->id, 20);
+                    if ($roomLock->get()) {
+                        $slotLock = $this->acquireAiSlotLock();
+                        if ($slotLock) {
+                            try {
+                                $gemini = app(GeminiChatService::class);
+
+                                $reply = $gemini->shouldRefuseForPrivacy($request->message)
+                                    ? $gemini->refusalMessage()
+                                    : $gemini->generateReply($request->message);
+
+                                ChatMessage::create([
+                                    'chat_room_id' => $room->id,
+                                    'sender_type' => 'ai',
+                                    'message' => $reply,
+                                ]);
+
+                                $room->update([
+                                    'last_message_at' => now(),
+                                ]);
+                            } finally {
+                                $slotLock->release();
+                                $roomLock->release();
+                            }
+                        } else {
+                            $roomLock->release();
+                        }
+                    }
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Gemini auto-reply failed', [
+                    'room_id' => $request->room_id,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+
         return response()->json(['success' => true, 'data' => $message], 201);
+    }
+
+    private function acquireAiSlotLock()
+    {
+        for ($i = 1; $i <= 3; $i++) {
+            $lock = Cache::lock('gemini_slot_' . $i, 20);
+            if ($lock->get()) {
+                return $lock;
+            }
+        }
+
+        return null;
     }
 
     // User & Admin: Ambil pesan di room
